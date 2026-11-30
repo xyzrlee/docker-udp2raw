@@ -48,7 +48,7 @@ RUN set -ex \
     && install -m 0755 udp2raw /out/udp2raw \
     # On amd64 also build the AES-NI accelerated binary
     && if [ "${TARGETARCH}" = "amd64" ]; then \
-         make amd64_hw_aes; \
+         make amd64_hw_aes cc_amd64=g++; \
          install -m 0755 udp2raw_amd64_hw_aes /out/udp2raw_hw_aes; \
        fi
 
