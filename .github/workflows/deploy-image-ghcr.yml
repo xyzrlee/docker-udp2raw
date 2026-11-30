@@ -1,46 +1,98 @@
+name: Build and Push Docker Image
+
 on:
   push:
+    branches:
+    - master
+    tags:
+    - 'v*'
   workflow_dispatch:
+    inputs:
+      udp2raw_version:
+        description: 'Override UDP2RAW_VERSION (leave empty to use repository variable)'
+        required: false
+        type: string
+      platforms:
+        description: 'Override platforms (leave empty to use repository variable)'
+        required: false
+        type: string
 
 env:
   IMAGE_NAME: udp2raw
-  TAG_DEV: dev
-  TAG_LATEST: latest
-  TAG_CURRENT: v$(date +%Y%m%d)
+  REGISTRY: ghcr.io
 
 jobs:
-  build:
-    name: Deploy to ghcr.io
+  build-and-push:
+    name: Build & Push
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
     steps:
-    - name: checkout
+    - name: Checkout
       uses: actions/checkout@v4
-    - name: login
-      uses: docker/login-action@v4
+
+    - name: Set up QEMU
+      uses: docker/setup-qemu-action@v3
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Log in to GHCR
+      uses: docker/login-action@v3
       with:
-        registry: ghcr.io
+        registry: ${{ env.REGISTRY }}
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    - name: qemu
-      uses: docker/setup-qemu-action@v4
-    - name: docker buildx
-      uses: docker/setup-buildx-action@v4
-    - name: docker matadata
+
+    - name: Resolve version and platforms
       id: meta
-      uses: docker/metadata-action@v5
-      with:
-        images: ghcr.io/${{github.repository_owner}}/${{env.IMAGE_NAME}}
-        tags: |
-          type=raw,value=latest
-          type=raw,value=dev
-          type=raw,value=v{{date 'YYYYMMDD'}}
-    - name: docker build push
-      uses: docker/build-push-action@v7
+      run: |
+        # Priority: workflow_dispatch input > repository variable > fail
+        if [ -n "${{ github.event.inputs.udp2raw_version }}" ]; then
+          VERSION="${{ github.event.inputs.udp2raw_version }}"
+        elif [ -n "${{ vars.UDP2RAW_VERSION }}" ]; then
+          VERSION="${{ vars.UDP2RAW_VERSION }}"
+        else
+          echo "ERROR: UDP2RAW_VERSION is not set." >&2
+          echo "Please set the repository variable UDP2RAW_VERSION (Settings → Secrets and variables → Actions → Variables)" >&2
+          echo "or pass it when manually triggering the workflow." >&2
+          exit 1
+        fi
+
+        if [ -n "${{ github.event.inputs.platforms }}" ]; then
+          PLATFORMS="${{ github.event.inputs.platforms }}"
+        elif [ -n "${{ vars.PLATFORMS }}" ]; then
+          PLATFORMS="${{ vars.PLATFORMS }}"
+        else
+          PLATFORMS="linux/amd64,linux/arm64"
+        fi
+
+        echo "version=${VERSION}" >> $GITHUB_OUTPUT
+        echo "platforms=${PLATFORMS}" >> $GITHUB_OUTPUT
+
+        # Tags
+        TAGS="${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:latest"
+        TAGS="${TAGS},${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${VERSION}"
+
+        if [ "${{ github.ref_type }}" = "tag" ]; then
+          TAGS="${TAGS},${{ env.REGISTRY }}/${{ github.repository_owner }}/${{ env.IMAGE_NAME }}:${{ github.ref_name }}"
+        fi
+
+        echo "tags=${TAGS}" >> $GITHUB_OUTPUT
+
+    - name: Build and push
+      uses: docker/build-push-action@v6
       with:
         context: .
-        push: ${{ github.event_name != 'pull_request' }}
+        push: true
+        platforms: ${{ steps.meta.outputs.platforms }}
         tags: ${{ steps.meta.outputs.tags }}
-        labels: ${{ steps.meta.outputs.labels }}
-        platforms: linux/amd64,linux/arm64
+        build-args: |
+          UDP2RAW_VERSION=${{ steps.meta.outputs.version }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
+        labels: |
+          org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          org.opencontainers.image.version=${{ steps.meta.outputs.version }}
